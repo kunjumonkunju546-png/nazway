@@ -276,7 +276,16 @@ textarea{min-height:90px;resize:vertical}
     <p class="sub" id="detailReference"></p>
     <div id="detailContent"></div>
   </section>
-
+<div class="success-modal" id="successModal">
+  <div class="success-card">
+    <div class="success-icon">✓</div>
+    <h3>Enquiry Submitted!</h3>
+    <p id="successModalText">
+      Your flight enquiry has been sent successfully.
+    </p>
+    <button type="button" id="successModalClose">OK</button>
+  </div>
+</div>
   <div class="footer">NAZYAN TRAVELS · NAZWAY PARTNER PORTAL</div>
 </main>
 
@@ -287,7 +296,7 @@ import {
 } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-auth.js";
 import {
   getFirestore, doc, getDoc, collection, addDoc,
-  getDocs, query, where
+  getDocs, query, where, setDoc
 } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore.js";
 
 const firebaseConfig = {
@@ -321,6 +330,14 @@ function clearNotice() {
   $("pageNotice").textContent = "";
   $("pageNotice").className = "notice";
 }
+  function showSuccessModal(message) {
+  $("successModalText").textContent = message;
+  $("successModal").classList.add("show");
+}
+
+$("successModalClose").addEventListener("click", () => {
+  $("successModal").classList.remove("show");
+});
 function safeText(value) {
   return String(value ?? "").replace(/[&<>"']/g, char => ({
     "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"
@@ -485,7 +502,9 @@ $("flightForm").addEventListener("submit", async event => {
     $("returnField").classList.add("hidden");
     $("returnDate").required = false;
     $("departureDate").min = todayString;
-    showNotice("Your flight enquiry has been submitted successfully. Reference: " + docRef.id, "success");
+   showSuccessModal(
+  "Your enquiry has been submitted successfully. Reference: " + docRef.id
+);
     $("flightForm").scrollIntoView({behavior:"smooth", block:"start"});
   } catch (error) {
     console.error("Flight enquiry submission failed:", error);
@@ -558,54 +577,193 @@ function detailLine(label, value) {
   return `<div class="detail-line"><span>${safeText(label)}</span><strong>${safeText(value || "Not specified")}</strong></div>`;
 }
 
-function showBookingDetails(booking) {
+async function showBookingDetails(booking) {
   $("tabs").classList.add("hidden");
   $("newPanel").classList.add("hidden");
   $("bookingsPanel").classList.add("hidden");
   $("detailPanel").classList.remove("hidden");
-  $("detailReference").textContent = "Booking reference: " + booking.id;
 
-  const passengerTotal = Number(booking.adults || 0) +
-    Number(booking.children || 0) + Number(booking.infants || 0);
+  $("detailReference").textContent =
+    "Booking Reference: " + booking.id;
+
+  const passengerTotal =
+    Number(booking.adults || 0) +
+    Number(booking.children || 0) +
+    Number(booking.infants || 0);
 
   $("detailContent").innerHTML = `
     <div class="detail-box">
       <h3>Journey Details</h3>
-      ${detailLine("Trip Type", booking.tripType === "roundtrip" ? "Round Trip" : "One Way")}
       ${detailLine("From", booking.from)}
       ${detailLine("To", booking.to)}
+      ${detailLine("Trip", booking.tripType === "roundtrip" ? "Round Trip" : "One Way")}
       ${detailLine("Departure", formatDate(booking.departureDate))}
       ${detailLine("Return", booking.tripType === "roundtrip" ? formatDate(booking.returnDate) : "Not applicable")}
+      ${detailLine("Passengers", passengerTotal)}
+      ${detailLine("Status", statusLabel(booking.status))}
     </div>
 
     <div class="detail-box">
-      <h3>Passenger Details</h3>
-      ${detailLine("Adults", booking.adults)}
-      ${detailLine("Children", booking.children)}
-      ${detailLine("Infants", booking.infants)}
-      ${detailLine("Total Passengers", passengerTotal)}
-    </div>
-
-    <div class="detail-box">
-      <h3>Enquiry Status</h3>
-      ${detailLine("Current Status", statusLabel(booking.status))}
-      ${detailLine("Submitted On", formatDateTime(booking.createdAt))}
-      ${detailLine("Requirements", booking.requirements || "No additional requirements")}
-    </div>
-
-    <div class="detail-box" style="border-color:#16845b">
-      <h3 style="color:#16845b">Admin Communication</h3>
-      <p style="font-size:12px;color:#718096;line-height:1.6;margin-bottom:12px">
-        Contact NAZYAN TRAVELS directly regarding this flight booking.
-      </p>
-      <a href="agent-flight-chat.html?id=${encodeURIComponent(booking.id)}"
-         style="display:block;text-align:center;background:#16845b;color:white;padding:13px;border-radius:9px;text-decoration:none;font-size:13px;font-weight:bold">
-        💬 Chat with Admin
-      </a>
+      <h3>Flight Fare Options</h3>
+      <div id="agentFareList" class="loading">Loading fare options...</div>
     </div>
   `;
-}
 
+  await loadAgentFareOptions(booking);
+}
+  async function loadAgentFareOptions(booking) {
+  const container = $("agentFareList");
+
+  try {
+    const fareRef = collection(
+      db, "flightBookings", booking.id, "fareOptions"
+    );
+
+    const selectionRef = collection(
+      db, "flightBookings", booking.id, "fareSelections"
+    );
+
+    const [fareSnapshot, selectionSnapshot] = await Promise.all([
+      getDocs(fareRef),
+      getDocs(selectionRef)
+    ]);
+
+    const options = fareSnapshot.docs.map(item => ({
+      id: item.id,
+      ...item.data()
+    }));
+
+    options.sort((a, b) =>
+      String(a.createdAt || "").localeCompare(String(b.createdAt || ""))
+    );
+
+    const accepted = !selectionSnapshot.empty
+      ? selectionSnapshot.docs[0].data()
+      : null;
+
+    if (!options.length) {
+      container.innerHTML = `
+        <p class="empty">
+          Your enquiry is under review.
+          Flight fare options will appear here when available.
+        </p>
+      `;
+      return;
+    }
+
+    container.innerHTML = options.map((option, index) => {
+      const isSelected = accepted &&
+        accepted.fareOptionId === option.id;
+
+      return `
+        <div class="detail-box">
+          <h3>Option ${index + 1} · ${safeText(option.airline)}</h3>
+
+          <div class="detail-line">
+            <span>Fare</span>
+            <strong>${safeText(option.currency)} ${safeText(option.fare)}</strong>
+          </div>
+
+          ${detailLine("Flight", option.flightNumber || "Not specified")}
+          ${detailLine("Departure", option.departureTime)}
+          ${detailLine("Arrival", option.arrivalTime)}
+          ${detailLine("Transit", option.transit)}
+          ${detailLine("Baggage", option.baggage)}
+          ${detailLine("Conditions", option.conditions || "Not specified")}
+
+          ${
+            isSelected
+              ? `<p class="notice success">✓ You accepted this fare.</p>`
+              : accepted
+                ? `<p class="sub">Another fare has already been accepted for this enquiry.</p>`
+                : `<button
+                    type="button"
+                    class="primary accept-fare-btn"
+                    data-fare-id="${safeText(option.id)}">
+                    Accept This Fare
+                  </button>`
+          }
+        </div>
+      `;
+    }).join("");
+
+    if (accepted) {
+      const acceptedOption = options.find(
+        item => item.id === accepted.fareOptionId
+      );
+
+      container.innerHTML += `
+        <div class="detail-box" style="border-color:#16845b">
+          <h3 style="color:#16845b">Fare Accepted</h3>
+          <p style="font-size:13px;line-height:1.6">
+            You have accepted ${
+              safeText(acceptedOption?.airline || "the selected flight")
+            }.
+          </p>
+          <a
+            href="https://wa.me/919946010375?text=${encodeURIComponent(
+              "Hello NAZYAN TRAVELS, I have accepted the fare for booking " +
+              booking.id + ". Please guide me with the next steps."
+            )}"
+            target="_blank"
+            rel="noopener"
+            style="display:block;text-align:center;background:#16845b;color:white;padding:13px;border-radius:9px;text-decoration:none;font-size:13px;font-weight:bold;margin-top:12px">
+            WhatsApp NAZYAN TRAVELS
+          </a>
+        </div>
+      `;
+    }
+
+    container.querySelectorAll(".accept-fare-btn").forEach(button => {
+      button.addEventListener("click", async () => {
+        const fareId = button.dataset.fareId;
+
+        if (!confirm("Are you sure you want to accept this fare?")) {
+          return;
+        }
+
+        button.disabled = true;
+        button.textContent = "Saving Acceptance...";
+
+        try {
+          const existing = await getDocs(selectionRef);
+
+          if (!existing.empty) {
+            alert("A fare has already been accepted for this enquiry.");
+            await loadAgentFareOptions(booking);
+            return;
+          }
+
+await setDoc(
+  doc(db, "flightBookings", booking.id, "fareSelections", "agentSelection"),
+  {
+    agentId: currentUser.uid,
+    fareOptionId: fareId,
+    selectedAt: new Date().toISOString()
+  }
+);
+
+          alert("Fare accepted successfully.");
+          await loadAgentFareOptions(booking);
+
+        } catch (error) {
+          console.error("Fare acceptance error:", error);
+          alert("Unable to accept fare. Please try again.");
+          button.disabled = false;
+          button.textContent = "Accept This Fare";
+        }
+      });
+    });
+
+  } catch (error) {
+    console.error("Fare loading error:", error);
+    container.innerHTML = `
+      <p class="empty">
+        Unable to load fare options. Please refresh and try again.
+      </p>
+    `;
+  }
+}
 onAuthStateChanged(auth, async user => {
   if (!user) {
     window.location.replace("index.html");
